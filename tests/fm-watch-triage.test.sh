@@ -252,6 +252,10 @@ test_crew_absorb_class_classifier() {
   # Active validation still wins over a leftover done: line.
   FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
   [ "$(crew_absorb_class a)" = working ] || fail "active run lost to awaiting-archive"
+  FM_FAKE_CREW_STATE='state: failed · source: run-step · validation failed'
+  [ "$(crew_absorb_class a)" = none ] || fail "failed run was classed awaiting-archive"
+  FM_FAKE_CREW_STATE='state: parked · source: run-step · parked at review'
+  [ "$(crew_absorb_class a)" = none ] || fail "parked run was classed awaiting-archive"
   unset FM_FAKE_CREW_STATE FM_STATE_OVERRIDE STATE
   pass "crew_absorb_class: working/paused/awaiting-archive/none; helpers agree"
 }

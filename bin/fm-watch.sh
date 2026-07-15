@@ -777,11 +777,12 @@ EOF
           # the signal path; only repeated stale thrash is suppressed here.
           task=$(window_to_task "$w" "$STATE")
           if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
-            if crew_is_provably_working "$task"; then
+            absorb_class=$(crew_absorb_class "$task")
+            if [ "$absorb_class" = working ]; then
               printf '%s' "$h" > "$sf"
               date +%s > "$ssf"
               triage_log "absorbed stale (provably working, overriding a stale captain-relevant status): $w"
-            elif task_is_awaiting_archive "$STATE" "$task"; then
+            elif [ "$absorb_class" = awaiting-archive ]; then
               printf '%s' "$h" > "$sf"
               rm -f "$ssf" "$ewf"
               mark_surfaced "$STATE/$task.status"

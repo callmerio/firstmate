@@ -337,7 +337,7 @@ crew_absorb_class() {  # <id>
     case "$src" in run-step|pane) printf 'working'; return ;; esac
   fi
   state_dir=${STATE:-${FM_STATE_OVERRIDE:-}}
-  if [ -n "$state_dir" ] && task_is_awaiting_archive "$state_dir" "$id"; then
+  if [ "$state" = done ] && [ -n "$state_dir" ] && task_is_awaiting_archive "$state_dir" "$id"; then
     printf 'awaiting-archive'
     return
   fi
