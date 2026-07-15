@@ -64,6 +64,12 @@ FM_PAUSE_RESURFACE_SECS_DEFAULT=3600
 # this is the one owner of the verb literal, overridable via FM_CLASSIFY_RESOLVE_VERB.
 FM_CLASSIFY_RESOLVE_VERB_DEFAULT='resolved'
 
+# Meta retention value for a finished crew kept on deck until the captain
+# explicitly archives it. firstmate writes retention=awaiting-archive after a
+# verified done, and host helpers already treat meta-still-present + done: as the
+# same posture. This constant is the one owner of the literal; FM_CLASSIFY_RETENTION_AWAITING_ARCHIVE overrides it.
+FM_CLASSIFY_RETENTION_AWAITING_ARCHIVE_DEFAULT='awaiting-archive'
+
 # Return the last non-blank line of a status file (empty if missing/blank).
 last_status_line() {
   local f=$1
@@ -268,24 +274,59 @@ signal_reason_is_actionable() {  # <file> ...
   return 1
 }
 
+# 0 if a status line's leading verb is done (done: <note>).
+status_is_done() {  # <status-line>
+  local line=$1
+  [ -n "$line" ] || return 1
+  [ "$(status_line_verb "$line")" = done ]
+}
+
+# Last non-empty retention= value from a task meta file (empty if absent).
+meta_retention_value() {  # <meta-file>
+  local f=$1
+  [ -f "$f" ] || return 0
+  grep '^retention=' "$f" 2>/dev/null | tail -1 | cut -d= -f2- || true
+}
+
+# 0 if task <id> under <state> is retained for captain archive: explicit
+# meta retention=awaiting-archive, or (backward-compatible with host helpers)
+# meta still present with a last status of done:. Pure meta/status read; does
+# not consult run-step. Callers that must not absorb a leftover done: over an
+# active validation check crew_is_provably_working first.
+task_is_awaiting_archive() {  # <state-dir> <id>
+  local state=$1 id=$2 meta last retention want
+  [ -n "$state" ] && [ -n "$id" ] || return 1
+  meta="$state/$id.meta"
+  [ -f "$meta" ] || return 1
+  want=${FM_CLASSIFY_RETENTION_AWAITING_ARCHIVE:-$FM_CLASSIFY_RETENTION_AWAITING_ARCHIVE_DEFAULT}
+  retention=$(meta_retention_value "$meta")
+  [ "$retention" = "$want" ] && return 0
+  last=$(last_status_line "$state/$id.status")
+  status_is_done "$last"
+}
+
 # Classify WHY an idle/stale crew MIGHT be safely absorbed instead of surfaced,
 # from bin/fm-crew-state.sh's one authoritative current-state line
 # ("state: <s> · source: <src> · <detail>"). Prints exactly one token:
-#   working - an actively-running no-mistakes step (running/fixing/ci) or a busy
-#             pane; the crew is legitimately mid-work on a static-looking pane
-#             (e.g. waiting on CI);
-#   paused  - the crew's authoritative current state is a declared external-wait
-#             pause (paused:), which is EXPECTED to idle;
-#   none    - neither, so the wake must surface (a stopped/finished/parked/failed/
-#             torn-down/unknown crew, or an unreadable verdict).
-# One fm-crew-state.sh read serves BOTH absorb reasons at once. Reading the state
+#   working          - an actively-running no-mistakes step (running/fixing/ci) or a busy
+#                      pane; the crew is legitimately mid-work on a static-looking pane
+#                      (e.g. waiting on CI);
+#   paused           - the crew's authoritative current state is a declared external-wait
+#                      pause (paused:), which is EXPECTED to idle;
+#   awaiting-archive - the crew is done and retained until captain archive (meta
+#                      retention=awaiting-archive and/or done: with meta still present);
+#   none             - neither, so the wake must surface (a stopped/finished/parked/failed/
+#                      torn-down/unknown crew, or an unreadable verdict).
+# One fm-crew-state.sh read serves the working/paused absorb reasons. Reading the state
 # authoritatively (not the status log) is what keeps run-step precedence: a crew
 # that appended paused: but then STARTED a run reports working, never paused.
+# awaiting-archive is a pure meta/status read (task_is_awaiting_archive) so a leftover
+# done: over an active validation still reports working via the run-step path above it.
 # NOT a pure read: fm-crew-state.sh may make a bounded no-mistakes call, so callers
 # run it only on no-verb signal and first-sighting stale paths, never every wake.
 # FM_CREW_STATE_BIN lets tests stub the verdict.
 crew_absorb_class() {  # <id>
-  local id=$1 line state src
+  local id=$1 line state src state_dir
   [ -n "$id" ] || { printf 'none'; return; }
   line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
   case "$line" in state:*) ;; *) printf 'none'; return ;; esac
@@ -294,6 +335,11 @@ crew_absorb_class() {  # <id>
   if [ "$state" = working ]; then
     src=${line#*source: }; src=${src%% *}
     case "$src" in run-step|pane) printf 'working'; return ;; esac
+  fi
+  state_dir=${STATE:-${FM_STATE_OVERRIDE:-}}
+  if [ -n "$state_dir" ] && task_is_awaiting_archive "$state_dir" "$id"; then
+    printf 'awaiting-archive'
+    return
   fi
   printf 'none'
 }
@@ -314,6 +360,11 @@ crew_is_provably_working() {  # <id>
 # escalating a possible wedge.
 crew_is_paused() {  # <id>
   [ "$(crew_absorb_class "$1")" = paused ]
+}
+
+# 0 if crew <id> is retained for captain archive (healthy idle, not a wedge).
+crew_is_awaiting_archive() {  # <id>
+  [ "$(crew_absorb_class "$1")" = awaiting-archive ]
 }
 
 # 0 (benign/absorb) if EVERY task referenced by a no-verb "signal:" wake is provably

@@ -43,6 +43,11 @@
 #   checks, and discards secondmate child work for kind=secondmate. Only use it
 #   when the captain has explicitly said to discard the work.
 #
+# Retained done windows (meta retention=awaiting-archive, or done: with meta
+# still present - see task_is_awaiting_archive in bin/fm-classify-lib.sh) stay
+# up until the captain explicitly archives. Teardown IS that archive step: do
+# not call it for a retained pane until the captain says so.
+#
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
 # non-linked worktree, .git/index.lock) that makes `treehouse return --force` fail
@@ -120,6 +125,14 @@ KIND=$(grep '^kind=' "$META" | cut -d= -f2- || true)
 [ -n "$KIND" ] || KIND=ship
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=no-mistakes
+# Capture before state files are removed: teardown of a retained done window is
+# the captain-authorized archive step (task_is_awaiting_archive).
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
+WAS_AWAITING_ARCHIVE=0
+if [ "$KIND" != secondmate ] && [ "$KIND" != scout ] && task_is_awaiting_archive "$STATE" "$ID"; then
+  WAS_AWAITING_ARCHIVE=1
+fi
 
 default_branch() {
   local ref branch
@@ -1046,6 +1059,9 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 rm -f "$STATE/$ID.status" "$STATE/$ID.turn-ended" "$STATE/$ID.check.sh" "$STATE/$ID.meta" "$STATE/$ID.pi-ext.ts" "$STATE/$ID.grok-turnend-token"
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
+fi
+if [ "$WAS_AWAITING_ARCHIVE" = 1 ]; then
+  echo "archive $ID (was awaiting-archive): window $T, worktree $WT"
 fi
 echo "teardown $ID complete (window $T, worktree $WT)"
 backlog_refresh_reminder

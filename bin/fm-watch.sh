@@ -768,16 +768,29 @@ EOF
           # line. On a NEW hash, give an active run/busy pane (the same
           # authoritative source fm-crew-state.sh itself already prioritizes
           # over the log) a chance to override before trusting the log.
+          #
+          # After that, a verified-done crew whose meta is still present is
+          # awaiting captain archive (retention=awaiting-archive, or the
+          # host-compatible done:+meta posture in task_is_awaiting_archive).
+          # Its idle pane is healthy retention, not a wedge: absorb every new
+          # hash without re-waking. The initial done: still surfaces once via
+          # the signal path; only repeated stale thrash is suppressed here.
+          task=$(window_to_task "$w" "$STATE")
           if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
-            if crew_is_provably_working "$(window_to_task "$w" "$STATE")"; then
+            if crew_is_provably_working "$task"; then
               printf '%s' "$h" > "$sf"
               date +%s > "$ssf"
               triage_log "absorbed stale (provably working, overriding a stale captain-relevant status): $w"
+            elif task_is_awaiting_archive "$STATE" "$task"; then
+              printf '%s' "$h" > "$sf"
+              rm -f "$ssf" "$ewf"
+              mark_surfaced "$STATE/$task.status"
+              triage_log "absorbed stale (awaiting-archive, retained for captain archive): $w"
             else
               fm_wake_append stale "$w" "stale: $w" || exit 1
               printf '%s' "$h" > "$sf"
               rm -f "$ssf"
-              mark_surfaced "$STATE/$(window_to_task "$w" "$STATE").status"
+              mark_surfaced "$STATE/$task.status"
               wake "stale: $w"
             fi
           elif [ -e "$ssf" ]; then
@@ -787,9 +800,8 @@ EOF
             # letting the still-captain-relevant log line re-surface it.
             wedge_timer_check "$w" "$ssf" "stale (overridden terminal status)" "$ewf"
           fi
-          # else: already surfaced as genuinely terminal on a prior poll of
-          # this same hash - nothing left to do (matches the original,
-          # unmodified terminal-status behavior).
+          # else: already classified on a prior poll of this same hash
+          # (surfaced terminal, or absorbed awaiting-archive) - nothing left.
         else
           # Non-terminal stale: a crew gone quiet without a captain-relevant status.
           # Decided once per distinct stale hash (the costly run-step read runs only
@@ -816,6 +828,13 @@ EOF
                 ;;
               paused)
                 handle_paused_stale "$w" "$task" "$h"
+                ;;
+              awaiting-archive)
+                clear_pause_tracking "$w"
+                printf '%s' "$h" > "$sf"
+                rm -f "$ssf" "$ewf"
+                mark_surfaced "$STATE/$task.status"
+                triage_log "absorbed non-terminal stale (awaiting-archive, retained for captain archive): $w"
                 ;;
               *)
                 surface_nonterminal_stale "$w" "$h"
