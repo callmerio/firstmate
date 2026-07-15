@@ -126,12 +126,18 @@ KIND=$(grep '^kind=' "$META" | cut -d= -f2- || true)
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ -n "$MODE" ] || MODE=no-mistakes
 # Capture before state files are removed: teardown of a retained done window is
-# the captain-authorized archive step (task_is_awaiting_archive).
-# shellcheck source=bin/fm-classify-lib.sh
-. "$SCRIPT_DIR/fm-classify-lib.sh"
+# the captain-authorized archive step. Inline (no classify-lib source) so bare
+# fixture teardowns that only symlink the helpers they already need stay green.
 WAS_AWAITING_ARCHIVE=0
-if [ "$KIND" != secondmate ] && [ "$KIND" != scout ] && task_is_awaiting_archive "$STATE" "$ID"; then
-  WAS_AWAITING_ARCHIVE=1
+if [ "$KIND" != secondmate ] && [ "$KIND" != scout ]; then
+  retention=$(grep '^retention=' "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  last_status=$(grep -v '^[[:space:]]*$' "$STATE/$ID.status" 2>/dev/null | tail -1 || true)
+  case "$retention" in
+    awaiting-archive) WAS_AWAITING_ARCHIVE=1 ;;
+  esac
+  case "$last_status" in
+    done:*) WAS_AWAITING_ARCHIVE=1 ;;
+  esac
 fi
 
 default_branch() {
@@ -1060,8 +1066,6 @@ rm -f "$STATE/$ID.status" "$STATE/$ID.turn-ended" "$STATE/$ID.check.sh" "$STATE/
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
-if [ "$WAS_AWAITING_ARCHIVE" = 1 ]; then
-  echo "archive $ID (was awaiting-archive): window $T, worktree $WT"
-fi
+[ "$WAS_AWAITING_ARCHIVE" = 1 ] && echo "archive $ID (was awaiting-archive): window $T, worktree $WT"
 echo "teardown $ID complete (window $T, worktree $WT)"
 backlog_refresh_reminder
