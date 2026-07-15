@@ -514,6 +514,21 @@ test_local_only_fork_remote_allows() {
   pass "local-only worktree with HEAD on a fork remote is torn down (fix holds)"
 }
 
+test_awaiting_archive_teardown_reports_archive_step() {
+  local case_dir out
+  case_dir=$(make_case awaiting-archive-report)
+  write_meta "$case_dir" local-only ship
+  printf '%s\n' 'retention=awaiting-archive' >> "$case_dir/state/task-x1.meta"
+  printf '%s\n' 'done: ready for captain archive' > "$case_dir/state/task-x1.status"
+
+  out=$(run_teardown "$case_dir") || fail "awaiting-archive teardown failed"
+  printf '%s\n' "$out" | grep -F 'archive task-x1 (was awaiting-archive):' >/dev/null \
+    || fail "teardown did not expose the captain-authorized archive step: $out"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "archive teardown left task metadata behind"
+  [ ! -e "$case_dir/state/task-x1.status" ] || fail "archive teardown left task status behind"
+  pass "awaiting-archive teardown is the explicit archive step and clears retained state"
+}
+
 test_teardown_prompts_tasks_axi_done_when_compatible() {
   local case_dir out
   case_dir=$(make_case tasks-axi-reminder)
@@ -1264,6 +1279,7 @@ SH
 }
 
 test_local_only_fork_remote_allows
+test_awaiting_archive_teardown_reports_archive_step
 test_teardown_prompts_tasks_axi_done_when_compatible
 test_teardown_manual_backend_prompts_hand_edit_even_when_tasks_axi_present
 test_local_only_truly_unpushed_refuses

@@ -505,6 +505,9 @@ The helper defaults to `--squash`, accepts explicit merge-method flags such as `
 
 ### Ship teardown (only after merge is confirmed)
 
+After a ship crewmate reaches verified `done`, retain its window as healthy idle until the captain authorizes archive; represent that posture as `retention=awaiting-archive` when the host records retention metadata, while `done:` with task meta still present is the compatible equivalent.
+Do not tear down merely because delivery finished: `bin/fm-teardown.sh <id>` is the captain-authorized archive step that closes the retained window and removes its task state after the landed-work checks pass.
+
 ```sh
 bin/fm-teardown.sh <id>
 ```
@@ -531,7 +534,7 @@ A scout task follows Intake, Spawn, and Supervise exactly as above - scaffold th
 
 - There is no Validate or PR-ready stage. When the crewmate's status says `done`, read `data/<id>/report.md`.
 - Relay the findings to the captain: plain chat for a focused answer, lavish-axi when the report has structure worth a visual (multiple findings, options, a plan).
-- Tear down immediately - no merge gate. `bin/fm-teardown.sh` allows a scout worktree's scratch commits and dirty files once the report exists; if the report is missing, it refuses, because the findings are the work product.
+- After relaying the report, ask the captain to archive the retained scout window; there is no merge gate. `bin/fm-teardown.sh` allows a scout worktree's scratch commits and dirty files once the report exists; if the report is missing, it refuses, because the findings are the work product.
 - Record it in Done with the report path instead of a PR link using `tasks-axi done` when the default tasks-axi backend is active and compatible, otherwise hand-edit `data/backlog.md` and keep Done to the 10 most recent, then re-evaluate the queue and dispatch only queued work whose blockers are gone and whose time/date gate, if any, has arrived.
 
 **Promotion.** When a scout's findings reveal shippable work (a reproduced bug with a clear fix) and the captain wants it shipped, promote the task in place instead of respawning: run `bin/fm-promote.sh <id>` (flips `kind=` to ship in meta, restoring teardown's full protection), then from an active firstmate session send the crewmate its ship instructions with `FM_HOME=<this-firstmate-home> bin/fm-send.sh` unless `FM_HOME` is already set to the active firstmate home - inventory scratch state, reset to a clean default-branch base, carry over only intended fix changes, create branch `fm/<id>`, implement, and report `done` according to the project's delivery mode.
