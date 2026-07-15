@@ -223,8 +223,8 @@ test_status_is_paused_classifier() {
 # (surface it) - so the watcher's stale path gets both for one bounded call.
 # crew_is_paused delegates to it exactly as crew_is_provably_working does.
 test_crew_absorb_class_classifier() {
-  local dir fakebin
-  dir=$(make_case absorb-class); fakebin="$dir/fakebin"
+  local dir fakebin state
+  dir=$(make_case absorb-class); fakebin="$dir/fakebin"; state="$dir/state"
   export FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh"
   export FM_FAKE_CREW_STATE
   FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
@@ -241,8 +241,41 @@ test_crew_absorb_class_classifier() {
   [ "$(crew_absorb_class a)" = none ] || fail "unknown crew classed absorbable"
   ! crew_is_paused a || fail "unknown crew classed paused"
   [ "$(crew_absorb_class "")" = none ] || fail "empty id not classed none"
-  unset FM_FAKE_CREW_STATE
-  pass "crew_absorb_class: working/paused/none from one read; crew_is_paused and crew_is_provably_working agree"
+  # Retained done window: meta still present + done: (or explicit retention=).
+  printf 'window=test:fm-a\nkind=ship\n' > "$state/a.meta"
+  printf 'done: PR https://example.test/pr/9 checks green\n' > "$state/a.status"
+  export FM_STATE_OVERRIDE="$state" STATE="$state"
+  FM_FAKE_CREW_STATE='state: done · source: status-log · PR https://example.test/pr/9 checks green'
+  [ "$(crew_absorb_class a)" = awaiting-archive ] || fail "done+meta not classed awaiting-archive"
+  crew_is_awaiting_archive a || fail "crew_is_awaiting_archive did not recognize retained done"
+  ! crew_is_provably_working a || fail "awaiting-archive treated as provably working"
+  # Active validation still wins over a leftover done: line.
+  FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
+  [ "$(crew_absorb_class a)" = working ] || fail "active run lost to awaiting-archive"
+  FM_FAKE_CREW_STATE='state: failed · source: run-step · validation failed'
+  [ "$(crew_absorb_class a)" = none ] || fail "failed run was classed awaiting-archive"
+  FM_FAKE_CREW_STATE='state: parked · source: run-step · parked at review'
+  [ "$(crew_absorb_class a)" = none ] || fail "parked run was classed awaiting-archive"
+  unset FM_FAKE_CREW_STATE FM_STATE_OVERRIDE STATE
+  pass "crew_absorb_class: working/paused/awaiting-archive/none; helpers agree"
+}
+
+test_task_is_awaiting_archive_classifier() {
+  local dir state
+  dir=$(make_case classify-awaiting); state="$dir/state"
+  printf 'window=test:fm-keep\nkind=ship\n' > "$state/keep.meta"
+  printf 'done: ready\n' > "$state/keep.status"
+  task_is_awaiting_archive "$state" keep || fail "done+meta not awaiting-archive"
+  status_is_done 'done: ready' || fail "status_is_done missed done verb"
+  status_is_done 'working: still going' && fail "status_is_done false-matched working"
+  printf 'window=test:fm-keep\nkind=ship\nretention=awaiting-archive\n' > "$state/keep.meta"
+  printf 'working: cleanup\n' > "$state/keep.status"
+  task_is_awaiting_archive "$state" keep || fail "explicit retention= not recognized without done"
+  printf 'window=test:fm-keep\nkind=ship\n' > "$state/keep.meta"
+  printf 'needs-decision: pick\n' > "$state/keep.status"
+  task_is_awaiting_archive "$state" keep && fail "needs-decision classified awaiting-archive"
+  task_is_awaiting_archive "$state" missing && fail "missing meta classified awaiting-archive"
+  pass "task_is_awaiting_archive: explicit retention or done+meta; not other terminals"
 }
 
 # signal_crew_provably_working: a no-verb "signal:" wake is benign ONLY when EVERY
@@ -374,13 +407,14 @@ test_terminal_stale_surfaced() {
   local dir state fakebin out drain_out capture_file window key pane_hash sig pid
   dir=$(make_case terminal-stale); state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; drain_out="$dir/drain.out"; capture_file="$dir/pane.txt"
-  window="test:fm-done"
-  printf 'finished, awaiting review' > "$capture_file"
-  printf 'window=%s\nkind=ship\n' "$window" > "$state/done.meta"
-  printf 'done: PR https://example.test/pr/3\n' > "$state/done.status"
-  sig=$(seen_sig "$state/done.status"); printf '%s' "$sig" > "$state/.seen-done_status"
+  # needs-decision remains an actionable terminal stale (done: is awaiting-archive).
+  window="test:fm-parked"
+  printf 'parked on a decision' > "$capture_file"
+  printf 'window=%s\nkind=ship\n' "$window" > "$state/parked.meta"
+  printf 'needs-decision: pick A or B\n' > "$state/parked.status"
+  sig=$(seen_sig "$state/parked.status"); printf '%s' "$sig" > "$state/.seen-parked_status"
   key=$(printf '%s' "$window" | tr ':/.' '___')
-  pane_hash=$(hash_text "finished, awaiting review")
+  pane_hash=$(hash_text "parked on a decision")
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
@@ -390,7 +424,52 @@ test_terminal_stale_surfaced() {
   grep -Fx "stale: $window" "$out" >/dev/null || fail "watcher did not print the terminal stale wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the terminal stale failed"
   grep "$(printf '\tstale\t')" "$drain_out" | grep -F "$window" >/dev/null || fail "terminal stale was not queued"
-  pass "a stale pane sitting on a terminal status is surfaced (queue + exit)"
+  pass "a stale pane sitting on a non-done terminal status is surfaced (queue + exit)"
+}
+
+# Retained done windows (done: + meta, or retention=awaiting-archive) must not
+# thrash the supervisor with repeated actionable stale wakes. The initial done:
+# still arrives via the signal path; idle pane retention is healthy, not a wedge.
+test_awaiting_archive_stale_absorbed() {
+  local dir state fakebin out capture_file window key pane_hash sig pid triage
+  dir=$(make_case awaiting-archive-stale); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-done"
+  printf 'finished, awaiting review' > "$capture_file"
+  printf 'window=%s\nkind=ship\nretention=awaiting-archive\n' "$window" > "$state/done.meta"
+  printf 'done: PR https://example.test/pr/3 checks green\n' > "$state/done.status"
+  sig=$(seen_sig "$state/done.status"); printf '%s' "$sig" > "$state/.seen-done_status"
+  key=$(printf '%s' "$window" | tr ':/.' '___')
+  pane_hash=$(hash_text "finished, awaiting review")
+  printf '%s' "$pane_hash" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  export FM_FAKE_CREW_STATE='state: done · source: status-log · PR https://example.test/pr/3 checks green · retention=awaiting-archive'
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  if ! wait_live "$pid" 30; then
+    reap "$pid"; fail "watcher exited for an awaiting-archive retained done pane (should absorb): $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || fail "awaiting-archive stale printed a wake reason: $(cat "$out")"
+  [ ! -s "$state/.wake-queue" ] || fail "awaiting-archive stale enqueued a durable wake"
+  [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$pane_hash" ] || fail "awaiting-archive did not advance stale suppressor"
+  [ ! -e "$state/.stale-since-$key" ] || fail "awaiting-archive must not start a wedge timer"
+  [ -s "$state/.hb-surfaced-done" ] || fail "awaiting-archive absorb should mark done: as already surfaced"
+  triage=$(cat "$state/.watch-triage.log" 2>/dev/null || true)
+  printf '%s' "$triage" | grep -F "awaiting-archive" >/dev/null \
+    || fail "triage log missing awaiting-archive absorb note: $triage"
+  # Pane content change must still absorb, not re-surface.
+  printf 'finished, still retained' > "$capture_file"
+  sleep 2
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "watcher exited after pane content changed on a retained done window: $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || fail "pane-change on awaiting-archive printed a wake: $(cat "$out")"
+  [ ! -s "$state/.wake-queue" ] || fail "pane-change on awaiting-archive enqueued a wake"
+  reap "$pid"
+  unset FM_FAKE_CREW_STATE
+  pass "awaiting-archive retained done panes absorb stale (including pane content changes)"
 }
 
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---
@@ -1131,7 +1210,9 @@ test_turn_ended_provably_working_absorbed
 test_turn_ended_not_working_surfaced
 test_working_note_not_working_surfaced
 test_actionable_signal_surfaced
+test_task_is_awaiting_archive_classifier
 test_terminal_stale_surfaced
+test_awaiting_archive_stale_absorbed
 test_stale_terminal_status_overridden_by_active_run
 test_nonterminal_stale_provably_working_absorbed_then_escalated
 test_wedge_escalation_marks_demand_deep_inspection_after_threshold

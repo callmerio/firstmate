@@ -569,7 +569,18 @@ fi
 if [ -n "$LOG_VERB" ]; then
   LOG_STATE=$(map_log_state "$LOG_LINE")
   if [ "$LOG_STATE" != unknown ]; then
-    emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")"
+    LOG_DETAIL=$(status_line_note "$LOG_LINE")
+    # Meta still present after done means the window is retained for captain
+    # archive (task_is_awaiting_archive in fm-classify-lib.sh). Surface that
+    # posture in the detail so supervisors see healthy idle, not a wedge.
+    if [ "$LOG_STATE" = done ] && task_is_awaiting_archive "$STATE" "$ID"; then
+      if [ -n "$LOG_DETAIL" ]; then
+        LOG_DETAIL="$LOG_DETAIL${SEP}retention=awaiting-archive"
+      else
+        LOG_DETAIL="retention=awaiting-archive"
+      fi
+    fi
+    emit "$LOG_STATE" status-log "$LOG_DETAIL"
   fi
 fi
 

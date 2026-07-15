@@ -905,6 +905,24 @@ test_no_run_idle_pane_paused() {
   pass "no run + idle pane on a paused: status reports state: paused with its reason"
 }
 
+# Retained done window: meta still present after done: is healthy idle awaiting
+# captain archive. Annotate retention=awaiting-archive in the detail.
+test_no_run_idle_pane_done_awaiting_archive() {
+  reset_fakes
+  local d; d=$(new_case done-retain)
+  make_repo_on_branch "$d/wt" fm/feat-done
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-done.meta" "window=fm:fm-feat-done" "worktree=$d/wt" "kind=ship"
+  printf 'done: PR https://example.test/pr/7 checks green\n' > "$d/state/feat-done.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_BUSY=0
+  local out; out=$(run_crew_state "$d" feat-done)
+  assert_contains "$out" "state: done" "done log -> done"
+  assert_contains "$out" "source: status-log" "idle done -> status-log source"
+  assert_contains "$out" "retention=awaiting-archive" "retained done annotates awaiting-archive"
+  pass "no run + idle pane on a done: status reports retention=awaiting-archive"
+}
+
 test_no_run_idle_pane_custom_paused_verb() {
   reset_fakes
   local d; d=$(new_case custom-paused)
@@ -1166,6 +1184,7 @@ test_no_run_herdr_idle_agent_status_and_idle_pane_stays_idle
 test_no_run_idle_pane_uses_log
 test_no_run_idle_pane_uses_keyed_log
 test_no_run_idle_pane_paused
+test_no_run_idle_pane_done_awaiting_archive
 test_no_run_idle_pane_custom_paused_verb
 test_no_run_idle_secondmate_resolved_event_not_state
 test_dead_window_ignores_stale_status_log
